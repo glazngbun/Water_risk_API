@@ -1,29 +1,35 @@
 package services
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"time"
 	"water-risk-api/internal/models"
 )
 
 // LLMService handles AI-powered mitigation suggestion generation
-// This is a PLACEHOLDER showing how risk output would be structured
-// for LLM consumption in a production system
 type LLMService struct {
-	// In production, this would hold:
-	// - API client for OpenAI/Anthropic/etc
-	// - Prompt templates
-	// - Response parsing logic
+	httpClient *http.Client
+	groqAPIKey string
+	useRealAPI bool
 }
 
-func NewLLMService() *LLMService {
-	return &LLMService{}
+func NewLLMService(useRealAPI bool, groqAPIKey string) *LLMService {
+	return &LLMService{
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+		groqAPIKey: groqAPIKey,
+		useRealAPI: useRealAPI,
+	}
 }
 
 // GenerateMitigations creates mitigation suggestions based on risk assessment
-// CURRENT: Rule-based mock system
-// PRODUCTION: Would call LLM API with structured prompt
 func (s *LLMService) GenerateMitigations(
 	ctx context.Context,
 	req models.AssessmentRequest,
@@ -32,33 +38,103 @@ func (s *LLMService) GenerateMitigations(
 	locationCtx models.LocationContext,
 ) ([]string, error) {
 
-	// BUILD STRUCTURED PROMPT FOR LLM
-	// This demonstrates how we'd prepare data for AI consumption
+	// Build structured prompt
 	prompt := s.buildLLMPrompt(req, riskValue, factors, locationCtx)
 
-	// MOCK LLM CALL
-	// In production, this would be:
-	// response, err := s.llmClient.Complete(ctx, prompt)
-	// mitigations := s.parseLLMResponse(response)
+	// Use real Groq API if enabled
+	if s.useRealAPI && s.groqAPIKey != "" {
+		mitigations, err := s.callGroqAPI(ctx, prompt)
+		if err != nil {
+			// Fallback to rule-based on error
+			fmt.Printf("Groq API error: %v, using fallback\n", err)
+			return s.generateRuleBasedMitigations(req, riskValue, factors, locationCtx), nil
+		}
+		return mitigations, nil
+	}
 
-	_ = prompt // Show prompt structure for documentation
-
-	// For MVP, return rule-based suggestions
-	// Real system would parse LLM natural language output
+	// Use rule-based for MVP or when API disabled
 	return s.generateRuleBasedMitigations(req, riskValue, factors, locationCtx), nil
 }
 
+// callGroqAPI makes request to Groq's LLM API
+func (s *LLMService) callGroqAPI(ctx context.Context, prompt string) ([]string, error) {
+	// Groq API endpoint
+	url := "https://api.groq.com/openai/v1/chat/completions"
+
+	// Build request payload
+	requestBody := GroqRequest{
+		Model: "llama-3.3-70b-versatile", // Fast and capable model
+		Messages: []GroqMessage{
+			{
+				Role:    "system",
+				Content: "You are an environmental engineering expert specializing in industrial wastewater management and pollution prevention. Provide specific, actionable mitigation strategies.",
+			},
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		Temperature: 0.7,
+		MaxTokens:   500,
+	}
+
+	jsonBody, err := json.Marshal(requestBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	// Create HTTP request
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Set headers
+	httpReq.Header.Set("Authorization", "Bearer "+s.groqAPIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	// Make request
+	resp, err := s.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("groq API request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Check status
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("groq API returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Parse response
+	var groqResp GroqResponse
+	if err := json.NewDecoder(resp.Body).Decode(&groqResp); err != nil {
+		return nil, fmt.Errorf("failed to parse groq response: %w", err)
+	}
+
+	// Extract mitigation actions from response
+	if len(groqResp.Choices) == 0 {
+		return nil, fmt.Errorf("no choices in groq response")
+	}
+
+	content := groqResp.Choices[0].Message.Content
+	mitigations := s.parseLLMResponse(content)
+
+	// Ensure we have at least some mitigations
+	if len(mitigations) == 0 {
+		return s.generateRuleBasedMitigations(models.AssessmentRequest{}, 0, nil, models.LocationContext{}), nil
+	}
+
+	return mitigations, nil
+}
+
 // buildLLMPrompt structures the data for LLM consumption
-// This shows HOW the risk assessment would be converted to an LLM prompt
 func (s *LLMService) buildLLMPrompt(
 	req models.AssessmentRequest,
 	riskValue float64,
 	factors []models.ContributingFactor,
 	locationCtx models.LocationContext,
 ) string {
-
-	// STRUCTURED PROMPT TEMPLATE
-	// Production system would use proper prompt engineering
 
 	var promptBuilder strings.Builder
 
@@ -107,14 +183,50 @@ func (s *LLMService) buildLLMPrompt(
 	promptBuilder.WriteString("1. Address the highest-impact risk factors\n")
 	promptBuilder.WriteString("2. Are technically feasible for this industry type\n")
 	promptBuilder.WriteString("3. Consider the environmental context\n")
-	promptBuilder.WriteString("4. Prioritize most cost-effective interventions\n")
-	promptBuilder.WriteString("\nFormat each suggestion as a brief action item.\n")
+	promptBuilder.WriteString("4. Prioritize cost-effective interventions\n")
+	promptBuilder.WriteString("\nFormat: Return ONLY a numbered list (1. 2. 3. etc.) with each strategy on a new line. No preamble or conclusion.\n")
 
 	return promptBuilder.String()
 }
 
-// generateRuleBasedMitigations provides fallback suggestions (MVP approach)
-// Production system would parse LLM responses instead
+// parseLLMResponse extracts mitigation actions from LLM text
+func (s *LLMService) parseLLMResponse(text string) []string {
+	mitigations := []string{}
+	lines := strings.Split(text, "\n")
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+
+		// Skip empty lines
+		if line == "" {
+			continue
+		}
+
+		// Remove numbered list markers (1. 2. 3. etc.)
+		line = strings.TrimPrefix(line, "- ")
+		line = strings.TrimPrefix(line, "* ")
+
+		// Remove leading numbers like "1. ", "2. ", etc.
+		for i := 1; i <= 20; i++ {
+			prefix := fmt.Sprintf("%d. ", i)
+			if strings.HasPrefix(line, prefix) {
+				line = strings.TrimPrefix(line, prefix)
+				break
+			}
+		}
+
+		line = strings.TrimSpace(line)
+
+		// Only add non-empty, substantive lines
+		if len(line) > 20 && !strings.HasPrefix(strings.ToLower(line), "here") {
+			mitigations = append(mitigations, line)
+		}
+	}
+
+	return mitigations
+}
+
+// generateRuleBasedMitigations provides fallback suggestions
 func (s *LLMService) generateRuleBasedMitigations(
 	req models.AssessmentRequest,
 	riskValue float64,
@@ -125,7 +237,7 @@ func (s *LLMService) generateRuleBasedMitigations(
 	mitigations := []string{}
 
 	// Treatment upgrade suggestions
-	if req.TreatmentType == "none" {
+	if req.TreatmentType == "" || req.TreatmentType == "none" {
 		mitigations = append(mitigations,
 			"Install primary wastewater treatment system to remove suspended solids")
 	} else if req.TreatmentType == "primary" {
@@ -201,42 +313,36 @@ func getRiskLevel(risk float64) string {
 	return "high"
 }
 
-// PRODUCTION LLM INTEGRATION PATTERN:
-//
-// func (s *LLMService) callLLM(ctx context.Context, prompt string) (string, error) {
-//     client := s.llmClient // OpenAI/Anthropic/etc client
-//
-//     response, err := client.CreateCompletion(ctx, &CompletionRequest{
-//         Model:       "claude-3-sonnet-20240229",
-//         Prompt:      prompt,
-//         MaxTokens:   500,
-//         Temperature: 0.7,
-//     })
-//
-//     if err != nil {
-//         return "", fmt.Errorf("LLM API error: %w", err)
-//     }
-//
-//     return response.Text, nil
-// }
-//
-// func (s *LLMService) parseLLMResponse(text string) []string {
-//     // Parse natural language response into structured mitigations
-//     // Could use regex, or ask LLM to return JSON
-//     lines := strings.Split(text, "\n")
-//     mitigations := []string{}
-//
-//     for _, line := range lines {
-//         line = strings.TrimSpace(line)
-//         if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") {
-//             mitigation := strings.TrimPrefix(line, "-")
-//             mitigation = strings.TrimPrefix(mitigation, "*")
-//             mitigation = strings.TrimSpace(mitigation)
-//             if mitigation != "" {
-//                 mitigations = append(mitigations, mitigation)
-//             }
-//         }
-//     }
-//
-//     return mitigations
-// }
+// Groq API request/response structures
+type GroqRequest struct {
+	Model       string        `json:"model"`
+	Messages    []GroqMessage `json:"messages"`
+	Temperature float64       `json:"temperature"`
+	MaxTokens   int           `json:"max_tokens"`
+}
+
+type GroqMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type GroqResponse struct {
+	ID      string       `json:"id"`
+	Object  string       `json:"object"`
+	Created int64        `json:"created"`
+	Model   string       `json:"model"`
+	Choices []GroqChoice `json:"choices"`
+	Usage   GroqUsage    `json:"usage"`
+}
+
+type GroqChoice struct {
+	Index        int         `json:"index"`
+	Message      GroqMessage `json:"message"`
+	FinishReason string      `json:"finish_reason"`
+}
+
+type GroqUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}

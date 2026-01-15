@@ -9,6 +9,7 @@ type Config struct {
 	Port            string
 	UseRealAPIs     bool
 	GeoNamesAPIKey  string
+	GroqAPIKey      string
 	EnvironmentMode string
 	LogLevel        string
 }
@@ -18,6 +19,7 @@ func Load() *Config {
 		Port:            getEnv("PORT", "8080"),
 		UseRealAPIs:     getEnvBool("USE_REAL_APIS", false),
 		GeoNamesAPIKey:  getEnv("GEONAMES_API_KEY", "demo"),
+		GroqAPIKey:      getEnv("GROQ_API_KEY", ""),
 		EnvironmentMode: getEnv("ENVIRONMENT", "development"),
 		LogLevel:        getEnv("LOG_LEVEL", "info"),
 	}

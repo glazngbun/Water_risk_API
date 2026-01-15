@@ -21,12 +21,20 @@ func main() {
 	fmt.Println("=================================================")
 	fmt.Printf("Mode: %s\n", cfg.EnvironmentMode)
 	fmt.Printf("Using Real APIs: %v\n", cfg.UseRealAPIs)
+
 	if cfg.UseRealAPIs {
 		fmt.Println("✓ OpenStreetMap Overpass API (Water Bodies)")
 		fmt.Println("✓ GeoNames API (Population Data)")
 		if cfg.GeoNamesAPIKey == "demo" {
 			fmt.Println("⚠️  Using demo GeoNames key (limited requests)")
 			fmt.Println("   Get your free key at: https://www.geonames.org/login")
+		}
+
+		if cfg.GroqAPIKey != "" {
+			fmt.Println("✓ Groq LLM API (AI-Powered Mitigations)")
+		} else {
+			fmt.Println("⚠️  Groq API key not set - using rule-based mitigations")
+			fmt.Println("   Get free API key at: https://console.groq.com/")
 		}
 	} else {
 		fmt.Println("⚠️  Using Mock Data (Set USE_REAL_APIS=true for real data)")
@@ -46,7 +54,7 @@ func main() {
 	)
 
 	riskEstimator := estimators.NewRiskEstimator()
-	llmService := services.NewLLMService()
+	llmService := services.NewLLMService(cfg.UseRealAPIs, cfg.GroqAPIKey)
 
 	assessmentService := services.NewAssessmentService(
 		locationService,
@@ -99,14 +107,22 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
         h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
         code { background: #f4f4f4; padding: 2px 6px; border-radius: 3px; }
         pre { background: #2c3e50; color: #ecf0f1; padding: 15px; border-radius: 5px; overflow-x: auto; }
+        .badge { background: #3498db; color: white; padding: 4px 8px; border-radius: 3px; font-size: 12px; }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>🌊 Water Pollution Risk Assessment API</h1>
-        <p>Real-time API for estimating water pollution risk based on industry and location.</p>
+        <p>Real-time API with AI-powered mitigation suggestions using Groq LLM.</p>
+        <h2>Features</h2>
+        <ul>
+            <li>Real-time water body detection (OpenStreetMap)</li>
+            <li>Population density analysis (GeoNames)</li>
+            <li>Multi-factor risk calculation</li>
+            <li>AI-powered mitigation strategies (Groq LLM)</li>
+        </ul>
         <h2>Endpoints</h2>
-        <p><strong>POST</strong> /api/v1/assess - Assess risk</p>
+        <p><strong>POST</strong> /api/v1/assess - Assess pollution risk</p>
         <p><strong>GET</strong> /health - Health check</p>
     </div>
 </body>
